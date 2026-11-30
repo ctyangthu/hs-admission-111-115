@@ -1,142 +1,155 @@
-"""Descriptive and cross-tab analysis of the parsed intake tables."""
+"""Descriptive statistics and tests behind the dashboard's key findings.
+
+Usage: analyze.py <data_dir>   (reads dept_long.csv, chan_long.csv, head.csv, 高中縣市對照.csv)
+"""
 import sys
-import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, linregress
 
 d = sys.argv[1]
 Y = ["111", "112", "113", "114", "115"]
+YN = [111, 112, 113, 114, 115]
 dept = pd.read_csv(f"{d}/dept_long.csv")
 chan = pd.read_csv(f"{d}/chan_long.csv")
 head = pd.read_csv(f"{d}/head.csv")
-
-pd.set_option("display.width", 200)
+geo = pd.read_csv(f"{d}/高中縣市對照.csv", dtype=str).set_index("高中")
+pd.set_option("display.width", 220)
 pd.set_option("display.max_columns", 30)
+pd.set_option("display.max_rows", 80)
+
+head["county"] = head.school.map(geo["縣市"]).fillna("")
+head["region"] = head.school.map(geo["地區"])
+head["code"] = head.school.map(geo["學校代碼"]).fillna("")
+head["early"] = head[["111", "112"]].mean(axis=1)
+head["late"] = head[["114", "115"]].mean(axis=1)
+for df in (dept, chan):
+    df["region"] = df.school.map(geo["地區"])
+    df["county"] = df.school.map(geo["縣市"]).fillna("")
+N = int(head.total.sum())
 
 
 def section(t):
     print(f"\n\n######## {t} ########")
 
 
-# 1. overall & per-school yearly
-section("1. 各校逐年入學人數")
-sch = head.set_index("school")[Y + ["total"]]
-sch = sch.sort_values("total", ascending=False)
-sch.loc["合計"] = sch.sum()
-sch["占比%"] = (sch["total"] / sch.loc["合計", "total"] * 100).round(1)
-sch["111→115變化"] = sch["115"] - sch["111"]
-sch["前2年均"] = sch[["111", "112"]].mean(axis=1)
-sch["後2年均"] = sch[["114", "115"]].mean(axis=1)
-sch["後/前"] = (sch["後2年均"] / sch["前2年均"]).round(2)
-slopes = {}
-for s, r in sch.iterrows():
-    lr = linregress([111, 112, 113, 114, 115], r[Y].astype(float))
-    slopes[s] = (round(lr.slope, 2), round(lr.rvalue**2, 2), round(lr.pvalue, 3))
-sch["年增斜率"] = [slopes[s][0] for s in sch.index]
-sch["R2"] = [slopes[s][1] for s in sch.index]
-sch["p"] = [slopes[s][2] for s in sch.index]
-print(sch.to_string())
-tot_by_year = sch.loc["合計", Y]
-print("\n合計逐年年增率%:", (tot_by_year.astype(float).pct_change() * 100).round(1).tolist())
-print("CV of yearly counts per school (波動度):")
-cv = (head.set_index("school")[Y].std(axis=1, ddof=0) / head.set_index("school")[Y].mean(axis=1)).round(2)
-print(cv.sort_values().to_string())
+def trend(vals):
+    lr = linregress(YN, [float(v) for v in vals])
+    return round(lr.slope, 1), round(lr.rvalue ** 2, 3), lr.pvalue
 
-# 2. channels
-section("2. 入學管道")
+
+section("1. 全體逐年")
+yearly = head[Y].sum()
+print("逐年人次:", yearly.tolist(), "合計", N)
+print("年增率%:", (yearly.pct_change() * 100).round(1).tolist()[1:])
+e, l = yearly[["111", "112"]].mean(), yearly[["114", "115"]].mean()
+print(f"前兩年均 {e:.1f} → 後兩年均 {l:.1f}（{(l / e - 1) * 100:+.1f}%）")
+print("線性趨勢 (slope, R2, p):", trend(yearly))
+active = (head[Y] > 0).sum()
+print("每年有學生的來源數:", active.tolist())
+
+section("2. 來源集中度")
+s = head.sort_values("total", ascending=False).reset_index(drop=True)
+cum = s.total.cumsum() / N
+for k in (10, 20, 50, 100):
+    print(f"前 {k} 校占 {s.total.head(k).sum() / N * 100:.1f}%")
+for p in (0.5, 0.8):
+    print(f"累積 {p:.0%} 需要 {int((cum < p).sum()) + 1} 校")
+bins = pd.cut(s.total, [0, 4, 9, 29, 99, 10000], labels=["1–4", "5–9", "10–29", "30–99", "100+"])
+print("五年人數分組（校數 / 人次）:")
+print(pd.DataFrame({"校數": bins.value_counts(), "人次": s.total.groupby(bins, observed=False).sum()}).sort_index().to_string())
+print("\n前 20 校:")
+print(s.head(20)[["school", "county"] + Y + ["total", "early", "late"]].to_string())
+
+section("3. 地區與縣市")
+reg = head.groupby("region")[Y + ["total"]].sum().sort_values("total", ascending=False)
+reg["占比%"] = (reg.total / N * 100).round(1)
+reg["校數"] = head.groupby("region").size()
+reg["前2年均"] = reg[["111", "112"]].mean(axis=1)
+reg["後2年均"] = reg[["114", "115"]].mean(axis=1)
+reg["變化%"] = ((reg["後2年均"] / reg["前2年均"] - 1) * 100).round(1)
+print(reg.to_string())
+print("\n地區占比逐年%:")
+print((reg[Y] / reg[Y].sum() * 100).round(1).to_string())
+cty = head[head.county != ""].groupby("county")[Y + ["total"]].sum().sort_values("total", ascending=False)
+cty["占比%"] = (cty.total / N * 100).round(1)
+cty["校數"] = head[head.county != ""].groupby("county").size()
+cty["前2年均"] = cty[["111", "112"]].mean(axis=1)
+cty["後2年均"] = cty[["114", "115"]].mean(axis=1)
+cty["變化%"] = ((cty["後2年均"] / cty["前2年均"] - 1) * 100).round(1)
+cty["slope"], cty["R2"], cty["p"] = zip(*[trend(r[Y]) for _, r in cty.iterrows()])
+print("\n縣市:")
+print(cty.to_string())
+print("\n臺中市占比逐年%:", (cty.loc["臺中市", Y] / yearly * 100).round(1).tolist())
+
+section("4. 入學管道")
 ch = chan.groupby("channel")[Y + ["chan_total"]].sum().sort_values("chan_total", ascending=False)
-ch["占比%"] = (ch["chan_total"] / ch["chan_total"].sum() * 100).round(1)
+ch["占比%"] = (ch.chan_total / N * 100).round(1)
 print(ch.to_string())
 print("\n各年管道占比%:")
 print((ch[Y] / ch[Y].sum() * 100).round(1).to_string())
+rc = chan.pivot_table(index="region", columns="channel", values="chan_total", aggfunc="sum", fill_value=0)
+print("\n地區 × 管道占比%:")
+print((rc.div(rc.sum(axis=1), axis=0) * 100).round(1).to_string())
+main4 = ["北部", "中部", "南部", "東部"]
+x = rc.loc[main4, ["個申", "考分", "繁星"]]
+c2 = chi2_contingency(x)
+print(f"\n地區(北中南東) × 管道(個申/考分/繁星) 卡方: chi2={c2[0]:.1f}, df={c2[2]}, p={c2[1]:.2e}")
+sc = chan.pivot_table(index="school", columns="channel", values="chan_total", aggfunc="sum", fill_value=0)
+big = sc[sc.sum(axis=1) >= 50]
+print(f"\n五年 ≥ 50 人的學校（{len(big)} 校）中，考分多於個申的:", big[big["考分"] > big["個申"]].index.tolist())
+print("繁星占比最高（≥50 人）:", (big["繁星"] / big.sum(axis=1) * 100).round(1).sort_values(ascending=False).head(8).to_dict())
+fourtech = sc[["四技甄選", "四技技優", "四技特選"]].sum(axis=1)
+print("四技三管道主要來源:", fourtech.sort_values(ascending=False).head(8).to_dict(), "合計", int(fourtech.sum()))
 
-print("\n各校管道占比% (五年合計):")
-ct = chan.pivot_table(index="school", columns="channel", values="chan_total", aggfunc="sum", fill_value=0)
-ct = ct[["個申", "考分", "繁星", "特選", "四技甄選"]]
-ctp = (ct.div(ct.sum(axis=1), axis=0) * 100).round(1)
-ctp["n"] = ct.sum(axis=1)
-print(ctp.sort_values("個申", ascending=False).to_string())
-core = ct[["個申", "考分", "繁星"]]
-chi2, p, dof, _ = chi2_contingency(core)
-print(f"\n學校 × 管道(個申/考分/繁星) 卡方檢定: chi2={chi2:.1f}, df={dof}, p={p:.4f}")
-
-# 個申 share trend across years
-ys = ch.loc["個申", Y] / ch[Y].sum()
-print("個申占比逐年:", (ys * 100).round(1).tolist())
-
-# 3. colleges
-section("3. 學院")
+section("5. 學院")
 col = dept.groupby("college")[Y + ["dept_total"]].sum().sort_values("dept_total", ascending=False)
-col["占比%"] = (col["dept_total"] / col["dept_total"].sum() * 100).round(1)
+col["占比%"] = (col.dept_total / N * 100).round(1)
 col["前2年"] = col[["111", "112"]].sum(axis=1)
 col["後2年"] = col[["114", "115"]].sum(axis=1)
+col["變化%"] = ((col["後2年"] / col["前2年"] - 1) * 100).round(1)
 print(col.to_string())
-
-print("\n各校學院分布% (五年合計):")
-cs = dept.pivot_table(index="school", columns="college", values="dept_total", aggfunc="sum", fill_value=0)
-cs = cs[col.index]
-csp = (cs.div(cs.sum(axis=1), axis=0) * 100).round(1)
-print(csp.to_string())
-
-# location quotient: school share of college / overall share of college
-lq = csp / (col["占比%"])
-print("\n區位商數 LQ (>1.5 代表該校對該學院特別偏好; 僅列 n>=5 的格):")
-for s in cs.index:
-    hits = [(c, round(lq.loc[s, c], 2), int(cs.loc[s, c])) for c in cs.columns if cs.loc[s, c] >= 5 and lq.loc[s, c] >= 1.5]
+rcol = dept.pivot_table(index="region", columns="college", values="dept_total", aggfunc="sum", fill_value=0)[col.index]
+print("\n地區 × 學院 偏好指數（地區占比 ÷ 全體占比）:")
+lq = rcol.div(rcol.sum(axis=1), axis=0) / (col.dept_total / N)
+print(lq.round(2).to_string())
+c2 = chi2_contingency(rcol.loc[main4])
+print(f"\n地區(北中南東) × 學院 卡方: chi2={c2[0]:.1f}, df={c2[2]}, p={c2[1]:.2e}, 期望<5 格數={(c2[3] < 5).sum()}")
+ccol = dept[dept.county != ""].pivot_table(index="county", columns="college", values="dept_total", aggfunc="sum", fill_value=0)[col.index]
+clq = ccol.div(ccol.sum(axis=1), axis=0) / (col.dept_total / N)
+print("\n縣市 × 學院 偏好指數 ≥ 1.5 且人數 ≥ 15:")
+for c in ccol.index:
+    hits = [(k, round(clq.loc[c, k], 2), int(ccol.loc[c, k])) for k in ccol.columns if clq.loc[c, k] >= 1.5 and ccol.loc[c, k] >= 15]
     if hits:
-        print(" ", s, hits)
+        print(" ", c, hits)
 
-# chi-square on colleges with expected >=5 mostly: merge small colleges
-big = ["管理學院", "社科院", "文學院", "工學院", "理學院", "農健學院"]
-cs2 = cs[big].copy()
-cs2["其他(創意/法律/國際)"] = cs[[c for c in cs.columns if c not in big]].sum(axis=1)
-chi2, p, dof, exp = chi2_contingency(cs2)
-print(f"\n學校 × 學院 卡方檢定: chi2={chi2:.1f}, df={dof}, p={p:.4f}, 期望值<5格數={int((exp<5).sum())}/{exp.size}")
-
-# 4. departments
-section("4. 學系")
+section("6. 學系")
 dp = dept.groupby(["college", "dept"])[Y + ["dept_total"]].sum().reset_index().sort_values("dept_total", ascending=False)
-dp["占比%"] = (dp["dept_total"] / dp["dept_total"].sum() * 100).round(1)
-dp["累積%"] = dp["占比%"].cumsum().round(1)
-dp["有學生的校數"] = dp["dept"].map(dept[dept.dept_total > 0].groupby("dept").size()).fillna(0).astype(int)
+dp["占比%"] = (dp.dept_total / N * 100).round(1)
 dp["前2年"] = dp[["111", "112"]].sum(axis=1)
 dp["後2年"] = dp[["114", "115"]].sum(axis=1)
+dp["變化%"] = ((dp["後2年"] / dp["前2年"] - 1) * 100).round(1)
+dp["來源校數"] = dp.dept.map(dept[dept.dept_total > 0].groupby("dept").school.nunique())
+dp["臺中市占比%"] = dp.dept.map((dept[dept.county == "臺中市"].groupby("dept").dept_total.sum() / dept.groupby("dept").dept_total.sum() * 100).round(1))
 print(dp.to_string(index=False))
 
-# per-school top 3 departments
-section("5. 各校前三學系")
-for s, g in dept.groupby("school"):
-    g = g.sort_values("dept_total", ascending=False)
-    top = g.head(3)
-    tot = g.dept_total.sum()
-    zero = (g.dept_total == 0).sum()
-    print(f"{s}(n={tot}): " + "、".join(f"{r.dept}{r.dept_total}" for r in top.itertuples())
-          + f" | 前3占{top.dept_total.sum()/tot*100:.0f}% | 0人學系 {zero}/{len(g)}")
+section("7. 學校的成長與下滑（五年 ≥ 50 人）")
+b = head[head.total >= 50].copy()
+b["diff"] = b.late - b.early
+b["ratio%"] = ((b.late / b.early - 1) * 100).round(0)
+b["slope"], b["R2"], b["p"] = zip(*[trend(r[Y]) for _, r in b.iterrows()])
+cols = ["school", "county"] + Y + ["total", "early", "late", "diff", "ratio%", "slope", "R2", "p"]
+print("增加最多:")
+print(b.sort_values("diff", ascending=False).head(12)[cols].to_string())
+print("\n減少最多:")
+print(b.sort_values("diff").head(12)[cols].to_string())
+print(f"\n{len(b)} 校中，趨勢 p<0.05 的有 {(b.p < 0.05).sum()} 校：",
+      b[b.p < 0.05].sort_values("slope")[["school", "slope", "p"]].round(3).values.tolist())
 
-# HHI concentration across departments per school
-section("6. 學系集中度 (HHI, 越高越集中)")
-hhi = dept.groupby("school").apply(lambda g: ((g.dept_total / g.dept_total.sum()) ** 2).sum() * 10000).round(0)
-print(hhi.sort_values().to_string())
+section("8. 學校代碼相同的來源（改名）")
+coded = head[head.code != ""]
+for code, g in coded.groupby("code"):
+    if len(g) > 1:
+        print(code, [(r.school, [int(r[y]) for y in Y]) for _, r in g.iterrows()])
 
-# 7. combined: schools accounting for most of each dept
-section("7. 主要學系的來源學校集中")
-for dname in dp.head(10).dept:
-    g = dept[dept.dept == dname].sort_values("dept_total", ascending=False)
-    t = g.dept_total.sum()
-    print(f"{dname}({t}): " + "、".join(f"{r.school}{r.dept_total}" for r in g.head(3).itertuples())
-          + f" | 第一名占{g.dept_total.iloc[0]/t*100:.0f}%")
-
-# 8. 立人 excluded view
-section("8. 排除立人高中後的學院占比 vs 立人")
-non = dept[dept.school != "立人高中"].groupby("college").dept_total.sum()
-li = dept[dept.school == "立人高中"].groupby("college").dept_total.sum()
-cmp = pd.DataFrame({"其他校%": (non / non.sum() * 100).round(1), "立人%": (li / li.sum() * 100).round(1)})
-print(cmp.sort_values("其他校%", ascending=False).to_string())
-
-# save tidy summary for report
-sch.to_csv(f"{d}/summary_school.csv")
-ch.to_csv(f"{d}/summary_channel.csv")
-col.to_csv(f"{d}/summary_college.csv")
-dp.to_csv(f"{d}/summary_dept.csv", index=False)
-csp.to_csv(f"{d}/summary_school_college_pct.csv")
-ctp.to_csv(f"{d}/summary_school_channel_pct.csv")
+section("9. 非學校類別與無法判定")
+print(head[head.region.isin(["其他類別", "境外臺校", "無法判定", "金馬"])][["school", "region", "county", "total"]].sort_values("total", ascending=False).to_string())
